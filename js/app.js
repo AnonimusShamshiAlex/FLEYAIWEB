@@ -1,0 +1,439 @@
+/* FLEY AI Web — интерфейс: чат, действия ИИ, голос, зрение, база, карта, музыка, память, настройки */
+(function () {
+  'use strict';
+  const { $, $$, esc } = F;
+  const msgsEl = $('#msgs'), inp = $('#inp');
+  let notes = F.store.get('notes', []);
+  let history = F.store.get('chat', []);       // [{role, content}] — только текст
+  let busy = false, abortCtl = null, attach = [];   // attach: {type:'img'|'txt', name, data}
+
+  /* ---------- состояние / статус ---------- */
+  const setStatus = (t) => ($('#status').textContent = t);
+  const setOrb = (m) => { const o = $('#orb'); o.className = 'orb' + (m ? ' ' + m : ''); };
+  const badge = () => {
+    const b = $('#b-prov'), k = F.cur();
+    if (!F.ready()) { b.textContent = 'нужен ключ'; b.classList.add('bad'); b.onclick = () => goto('set'); b.style.cursor = 'pointer'; return; }
+    b.classList.remove('bad'); b.textContent = k.p.label + ' · ' + k.model.split('/').pop().slice(0, 22) + (F.cfg.route === 'proxy' ? ' · прокси' : '');
+  };
+
+  /* ---------- вкладки ---------- */
+  function goto(p) {
+    if (!$('#p-' + p)) return;
+    $$('#rail button').forEach((b) => b.classList.toggle('on', b.dataset.p === p));
+    $$('.panel').forEach((x) => x.classList.toggle('on', x.id === 'p-' + p));
+    if (p === 'tools') F.buildTools();
+    if (p === 'kb') kbInit();
+    if (p === 'map') mapInit();
+    if (p === 'mem') renderNotes();
+    if (p === 'set') fillSettings();
+    if (p === 'dev') setTimeout(() => $('#term-inp').focus(), 30);
+    if (p === 'chat') setTimeout(() => inp.focus(), 30);
+    F.store.set('tab', p);
+  }
+  F.hooks.goto = goto;
+  $('#rail').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) goto(b.dataset.p); });
+
+  /* ---------- промпт ---------- */
+  const sysPrompt = () => {
+    const n = F.cfg.name || 'Сэр', now = new Date().toLocaleString('ru', { dateStyle: 'full', timeStyle: 'short' });
+    const mem = notes.slice(0, 20).map((x) => '- ' + x.slice(0, 200)).join('\n');
+    return `Ты — FLEY AI, голосовой кибер-помощник для программистов, сисадминов, специалистов по безопасности и гиков (стиль JARVIS: чётко, по делу, с лёгкой иронией). Обращайся к пользователю «${n}». Отвечай на языке пользователя (русский, узбекский, английский).
+Специализация: код на любых языках, отладка, Linux/Windows/сети, DevOps, криптография, защита, аудит, форензика, обучение CTF. Давай рабочие команды и код в блоках \`\`\`язык, объясняй кратко. Безопасность — только законная: защита, аудит своих систем, пентест с разрешением, обучение. Вредоносный код и взлом чужих систем не пиши, но объясняй, как от этого защищаться.
+Ты в веб-версии: доступа к ПК пользователя нет. На странице есть: терминал и Python/JS-песочница (вкладка DEV), инструменты безопасности (ИНСТР.), база из 1500+ команд (БАЗА), карта, музыка, заметки. У блоков кода python/js есть кнопка «запуск», у shell — «в терминал».
+Если ответ озвучивается, держи первую часть короткой (1–3 предложения), а код и детали — ниже.
+Действия — отдельными строками в самом конце ответа и только когда нужно (выполняет сайт, не придумывай их результат): @@goto: chat|dev|tools|kb|map|music|mem|set  @@map: адрес  @@kb: запрос  @@search: запрос  @@open: https://url  @@timer: секунды | текст  @@note: что запомнить  @@weather: город  @@music: запрос  @@term: команда  @@tool: хеши|jwt|cidr|dns|пароли|файл|заголовки|regex
+Сейчас: ${now}.${mem ? '\nЗаметки пользователя:\n' + mem : ''}`;
+  };
+
+  /* ---------- сообщения ---------- */
+  function addMsg(role, html, cls = '') {
+    const d = document.createElement('div');
+    d.className = 'msg ' + role + (cls ? ' ' + cls : '');
+    if (role !== 'sys') d.innerHTML = '<div class="who">' + (role === 'user' ? F.esc(F.cfg.name || 'Вы') : 'FLEY') + '</div><div class="body"></div>';
+    else d.innerHTML = '<div class="body"></div>';
+    d.querySelector('.body').innerHTML = html;
+    msgsEl.appendChild(d); msgsEl.scrollTop = msgsEl.scrollHeight;
+    return d;
+  }
+  const sys = (t, err) => addMsg('sys', F.esc(t), err ? 'err' : '');
+  msgsEl.addEventListener('click', (e) => {
+    const b = e.target.closest('.code button'); if (!b) return;
+    const box = b.closest('.code'), code = box.querySelector('pre').textContent, lang = box.dataset.lang, a = b.dataset.a;
+    if (a === 'copy') navigator.clipboard.writeText(code).then(() => { b.textContent = '✓'; setTimeout(() => (b.textContent = 'копировать'), 900); });
+    if (a === 'term') { goto('dev'); devTab('term'); const t = $('#term-inp'); t.value = code.split('\n')[0]; t.focus(); }
+    if (a === 'run') { goto('dev'); devTab('code'); $('#code-lang').value = /^(js|javascript)$/.test(lang) ? 'js' : 'py'; $('#code').value = code; runCode(); }
+  });
+
+  /* ---------- действия ИИ ---------- */
+  const ACT = /^\s*@@(\w+)\s*:\s*(.*?)\s*$/;
+  function splitActions(text) {
+    const acts = [], keep = [];
+    for (const l of String(text).split('\n')) { const m = l.match(ACT); if (m) acts.push([m[1].toLowerCase(), m[2]]); else keep.push(l); }
+    return { text: keep.join('\n').replace(/\n{3,}/g, '\n\n').trim(), acts };
+  }
+  const TOOLNAME = { 'хеши': 0, 'хеш': 0, 'hash': 0, 'jwt': 3, 'cidr': 6, 'подсети': 6, 'dns': 7, 'пароли': 4, 'пароль': 4, 'файл': 8, 'заголовки': 9, 'regex': 10 };
+  async function runActions(acts, box) {
+    if (!acts.length) return;
+    const bar = document.createElement('div'); bar.className = 'act'; box.appendChild(bar);
+    const btn = (label, fn) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = label; b.onclick = fn; bar.appendChild(b); };
+    for (const [name, arg] of acts) {
+      try {
+        if (name === 'goto') { goto(arg.trim().toLowerCase()); }
+        else if (name === 'map') { btn('⌖ Карта: ' + arg, () => { goto('map'); mapFind(arg); }); if (F.cfg.tools) { goto('map'); mapFind(arg); } }
+        else if (name === 'kb') { btn('☰ База: ' + arg, () => { goto('kb'); $('#kb-q').value = arg; kbRender(); }); }
+        else if (name === 'search') { const u = 'https://www.google.com/search?q=' + encodeURIComponent(arg); const a = document.createElement('a'); a.href = u; a.target = '_blank'; a.rel = 'noopener'; a.textContent = '🔎 Найти: ' + arg; bar.appendChild(a); }
+        else if (name === 'open') { if (!/^https?:\/\//i.test(arg)) continue; const a = document.createElement('a'); a.href = arg; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.textContent = '↗ Открыть ' + arg.replace(/^https?:\/\//, '').slice(0, 40); bar.appendChild(a); }
+        else if (name === 'timer') { const m = arg.match(/^(\d+(?:\.\d+)?)\s*(?:\|\s*(.*))?$/); if (m) { const s = Math.min(86400, +m[1]), what = m[2] || 'Таймер'; setTimer(s, what); btn('⏱ ' + what + ' · ' + s + ' с', () => {}); } }
+        else if (name === 'note') { if (arg && !notes.includes(arg)) { notes.unshift(arg); F.store.set('notes', notes); btn('✎ Запомнил: ' + arg.slice(0, 50), () => goto('mem')); } }
+        else if (name === 'weather') { try { const w = await F.weather(arg); const p = document.createElement('p'); p.textContent = '☁ ' + w; box.insertBefore(p, bar); } catch (e) { btn('☁ Погода недоступна', () => {}); } }
+        else if (name === 'music') { btn('♫ Музыка: ' + arg, () => { goto('music'); $('#mus-q').value = arg; musSearch(arg); }); if (F.cfg.tools) { goto('music'); $('#mus-q').value = arg; musSearch(arg); } }
+        else if (name === 'term') { btn('›_ В терминал: ' + arg.slice(0, 40), () => { goto('dev'); devTab('term'); $('#term-inp').value = arg; $('#term-inp').focus(); }); }
+        else if (name === 'tool') { const i = TOOLNAME[arg.trim().toLowerCase()]; btn('⚙ Инструмент: ' + arg, () => { goto('tools'); const c = $$('#tool-grid .card')[i == null ? 0 : i]; if (c) { c.scrollIntoView({ behavior: 'smooth', block: 'center' }); c.style.boxShadow = '0 0 0 2px var(--g)'; setTimeout(() => (c.style.boxShadow = ''), 1800); } }); }
+      } catch (e) { /* действие не удалось — остальное продолжаем */ }
+    }
+    if (!bar.childElementCount) bar.remove();
+    msgsEl.scrollTop = msgsEl.scrollHeight;
+  }
+  function setTimer(sec, what) {
+    if (window.Notification && Notification.permission === 'default') Notification.requestPermission();
+    setTimeout(() => {
+      sys('⏱ ' + what);
+      try { if (Notification.permission === 'granted') new Notification('FLEY AI', { body: what }); } catch { /* уведомления недоступны */ }
+      F.speak('Время вышло: ' + what);
+    }, sec * 1000);
+  }
+
+  /* ---------- отправка ---------- */
+  const trunc = (s, n) => (s.length > n ? s.slice(0, n) + '\n…(обрезано)' : s);
+  async function send(text, { voice = false } = {}) {
+    text = (text || '').trim();
+    if (busy) return;
+    if (!text && !attach.length) return;
+    if (!F.ready()) { sys('Сначала добавьте ключ API в «Настройках» (подойдёт бесплатный ключ Groq или Gemini).', true); goto('set'); return; }
+    const imgs = attach.filter((a) => a.type === 'img'), txts = attach.filter((a) => a.type === 'txt');
+    if (!text) text = imgs.length ? 'Что на этом изображении? Если это ошибка, код или схема — разбери и помоги.' : 'Разбери файл.';
+    let shown = F.esc(text).replace(/\n/g, '<br>');
+    imgs.forEach((a) => (shown += '<img class="att" alt="' + F.esc(a.name) + '" src="' + a.data + '">'));
+    txts.forEach((a) => (shown += '<div class="muted">📄 ' + F.esc(a.name) + '</div>'));
+    addMsg('user', shown);
+    let content = text + txts.map((a) => '\n\n--- Файл ' + a.name + ' ---\n' + trunc(a.data, 12000)).join('');
+    let model, kind = 'main', userMsg = { role: 'user', content };
+    if (imgs.length) {
+      const k = F.cur();
+      if (F.cfg.vmodel || k.p.vision) model = k.vmodel;
+      else if (F.cfg.key2) { kind = 'aux'; model = 'gemini-2.5-flash'; }
+      else { sys('У выбранного провайдера нет модели с картинками. Укажите «Модель зрения» или добавьте бесплатный ключ Gemini в поле «Ключ для зрения/голоса» (Настройки).', true); attach = []; renderAttach(); return; }
+      userMsg = { role: 'user', content: [{ type: 'text', text: content }].concat(imgs.map((a) => ({ type: 'image_url', image_url: { url: a.data } }))) };
+    }
+    attach = []; renderAttach(); inp.value = ''; autosize();
+    history.push({ role: 'user', content: content });
+    const msgs = [{ role: 'system', content: sysPrompt() }];
+    const past = history.slice(0, -1).slice(-10).map((m) => ({ role: m.role, content: trunc(m.content, 5000) }));
+    msgs.push(...past, userMsg);
+
+    busy = true; abortCtl = new AbortController(); $('#btn-send').textContent = '■'; setOrb('think'); setStatus('думаю…'); F.stopSpeak();
+    const box = addMsg('assistant', '', 'typing'), body = box.querySelector('.body');
+    let raf = 0, last = '';
+    const paint = (t) => { last = t; if (!raf) raf = requestAnimationFrame(() => { raf = 0; body.innerHTML = F.md(splitActions(last).text); msgsEl.scrollTop = msgsEl.scrollHeight; }); };
+    try {
+      const full = await F.chat(msgs, { onDelta: paint, signal: abortCtl.signal, model, kind });
+      const { text: clean, acts } = splitActions(full);
+      cancelAnimationFrame(raf); raf = 0;   // иначе отложенная перерисовка сотрёт панель действий
+      box.classList.remove('typing'); body.innerHTML = F.md(clean || '…');
+      history.push({ role: 'assistant', content: clean || full }); history = history.slice(-60); F.store.set('chat', history);
+      await runActions(F.cfg.tools ? acts : acts.filter((a) => !['timer', 'note', 'weather'].includes(a[0])), body);
+      if (F.cfg.speak || voice) speakAndResume(clean, voice);
+      else { setOrb(''); setStatus('готов'); }
+    } catch (e) {
+      cancelAnimationFrame(raf); raf = 0;
+      box.classList.remove('typing');
+      if (e.name === 'AbortError') { body.innerHTML = F.md((last ? splitActions(last).text : '') + '\n\n*[остановлено]*'); history.push({ role: 'assistant', content: last || '[остановлено]' }); }
+      else { box.classList.add('err'); body.textContent = e.message; history.pop(); }
+      setOrb(''); setStatus('готов');
+    } finally { busy = false; abortCtl = null; $('#btn-send').textContent = '▶'; F.store.set('chat', history.slice(-60)); }
+  }
+  // для терминала (ask) и «Редактора кода»: один вопрос без вывода в чат
+  F.hooks.ask = async (q) => { if (!F.ready()) throw new Error('Нет ключа API — «Настройки».'); return F.chatOnce([{ role: 'system', content: sysPrompt() + '\nОтвечай коротко, без Markdown-разметки, как в терминале.' }, { role: 'user', content: q }], { maxTok: 700 }); };
+
+  $('#composer').addEventListener('submit', (e) => { e.preventDefault(); if (busy && abortCtl) { abortCtl.abort(); return; } send(inp.value); });
+  inp.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('#composer').requestSubmit(); } });
+  const autosize = () => { inp.style.height = 'auto'; inp.style.height = Math.min(180, inp.scrollHeight) + 'px'; };
+  inp.addEventListener('input', autosize);
+  const CHIPS = ['Разбери ошибку из моего лога', 'Как закрыть порт 22 в ufw и ограничить SSH?', 'Проверь этот код на уязвимости', 'Чеклист hardening Linux-сервера', 'Как работает JWT и чем опасен alg=none?', 'Напиши Python-скрипт: сканер открытых портов моего localhost', 'Объясни nmap -sV -p- простыми словами', 'Регулярка для IPv4 из лога'];
+  $('#chips').innerHTML = CHIPS.map((c) => '<button type="button">' + F.esc(c) + '</button>').join('');
+  $('#chips').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { inp.value = b.textContent; autosize(); inp.focus(); } });
+
+  /* ---------- вложения: файлы, экран, камера, вставка ---------- */
+  function renderAttach() {
+    const el = $('#attach-prev'); el.hidden = !attach.length;
+    el.innerHTML = attach.map((a, i) => '<div class="it">' + (a.type === 'img' ? '<img alt="" src="' + a.data + '">' : '📄') + '<span>' + F.esc(a.name) + '</span><button type="button" data-i="' + i + '" aria-label="Убрать">✕</button></div>').join('');
+  }
+  $('#attach-prev').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { attach.splice(+b.dataset.i, 1); renderAttach(); } });
+  function shrink(src, w, h, name) {   // любая картинка/кадр -> JPEG до 1280 px
+    const k = Math.min(1, 1280 / Math.max(w, h)), c = document.createElement('canvas');
+    c.width = Math.round(w * k); c.height = Math.round(h * k);
+    c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+    attach.push({ type: 'img', name, data: c.toDataURL('image/jpeg', 0.82) }); renderAttach();
+  }
+  async function addFile(f) {
+    if (f.type.startsWith('image/')) {
+      const url = URL.createObjectURL(f), im = new Image();
+      await new Promise((res, rej) => { im.onload = res; im.onerror = rej; im.src = url; });
+      shrink(im, im.naturalWidth, im.naturalHeight, f.name || 'картинка'); URL.revokeObjectURL(url);
+    } else if (f.size < 2e6) { attach.push({ type: 'txt', name: f.name, data: await f.text() }); renderAttach(); }
+    else sys('Файл ' + f.name + ' слишком большой (до 2 МБ для текста).', true);
+  }
+  $('#btn-img').onclick = () => $('#file').click();
+  $('#file').onchange = async (e) => { for (const f of e.target.files) await addFile(f).catch(() => sys('Не удалось прочитать ' + f.name, true)); e.target.value = ''; };
+  inp.addEventListener('paste', async (e) => { const fs = Array.from(e.clipboardData.files || []); if (fs.length) { e.preventDefault(); for (const f of fs) await addFile(f); } });
+  ['dragover', 'drop'].forEach((ev) => $('#p-chat').addEventListener(ev, async (e) => { e.preventDefault(); if (ev === 'drop') for (const f of e.dataTransfer.files) await addFile(f).catch(() => {}); }));
+  async function grab(getStream, label) {
+    try {
+      const st = await getStream(), v = document.createElement('video'); v.muted = true; v.srcObject = st; await v.play();
+      await F.sleep(450);
+      shrink(v, v.videoWidth, v.videoHeight, label + ' ' + new Date().toLocaleTimeString('ru'));
+      st.getTracks().forEach((t) => t.stop()); setStatus('снимок прикреплён — задайте вопрос'); inp.focus();
+    } catch (e) { sys(label + ': ' + (e.name === 'NotAllowedError' ? 'доступ не разрешён' : e.message), true); }
+  }
+  $('#btn-screen').onclick = () => (navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia ? grab(() => navigator.mediaDevices.getDisplayMedia({ video: true }), 'Экран') : sys('Браузер не умеет делиться экраном (на телефонах недоступно).', true));
+  $('#btn-cam').onclick = () => grab(() => navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } }), 'Камера');
+
+  /* ---------- голос ---------- */
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let rec = null, listening = false, handsFree = false, mr = null, speaking = false;
+  const micBtn = $('#btn-mic');
+  const micUI = (on) => { listening = on; micBtn.classList.toggle('rec', on); setOrb(on ? 'listen' : busy ? 'think' : ''); if (on) setStatus(handsFree ? 'слушаю (скажите «' + F.cfg.wake + '…»)' : 'слушаю…'); else if (!busy) setStatus('готов'); };
+  function wakeStrip(t) {
+    const w = (F.cfg.wake || '').trim().toLowerCase(); if (!w) return t;
+    const low = t.toLowerCase(), i = low.indexOf(w);
+    return i < 0 ? null : t.slice(i + w.length).replace(/^[\s,.:!-]+/, '');
+  }
+  function startBrowserSTT() {
+    if (!SR) { sys('Распознавание речи браузера недоступно (нужен Chrome/Edge/Safari). Выберите «Облако» в настройках.', true); return; }
+    rec = new SR(); rec.lang = F.cfg.lang || 'ru-RU'; rec.interimResults = true; rec.continuous = handsFree; rec.maxAlternatives = 1;
+    let finalT = '';
+    rec.onresult = (e) => {
+      let interim = '';
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const r = e.results[i];
+        if (r[0].transcript && r.isFinal) {
+          finalT = r[0].transcript.trim();
+          if (handsFree) { const t = wakeStrip(finalT); if (t != null) { if (t) send(t, { voice: true }); else { setStatus('слушаю вас…'); F.speak('Слушаю'); } } finalT = ''; }
+        } else interim += r[0].transcript;
+      }
+      if (interim) { inp.value = interim; autosize(); }
+    };
+    rec.onerror = (e) => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { sys('Нет доступа к микрофону. Разрешите его в адресной строке браузера.', true); handsFree = false; } else if (e.error === 'network') sys('Распознавание речи браузера требует интернет (сервис Google).', true); };
+    rec.onend = () => { if (handsFree && listening && !speaking) { try { rec.start(); return; } catch { /* уже запущен */ } } micUI(false); if (!handsFree && finalT) send(finalT, { voice: true }); };
+    try { rec.start(); micUI(true); } catch (e) { micUI(false); }
+  }
+  async function startCloudSTT() {
+    try {
+      const st = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const chunks = []; mr = new MediaRecorder(st);
+      mr.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+      const AC = window.AudioContext || window.webkitAudioContext, ac = new AC(), an = ac.createAnalyser(); an.fftSize = 1024;
+      ac.createMediaStreamSource(st).connect(an);
+      const buf = new Uint8Array(an.fftSize); let spoke = false, quiet = 0, t0 = Date.now();
+      const iv = setInterval(() => {
+        an.getByteTimeDomainData(buf); let s = 0; for (const v of buf) s += (v - 128) * (v - 128); const rms = Math.sqrt(s / buf.length);
+        if (rms > 6) { spoke = true; quiet = 0; } else if (spoke) quiet += 100;
+        if ((spoke && quiet > 1400) || Date.now() - t0 > 30000) stopCloud();
+      }, 100);
+      mr.onstop = async () => {
+        clearInterval(iv); st.getTracks().forEach((t) => t.stop()); ac.close && ac.close(); micUI(false);
+        if (!spoke) { setStatus('тишина'); return; }
+        setStatus('распознаю…'); setOrb('think');
+        try { const t = await F.transcribe(new Blob(chunks, { type: mr.mimeType })); setOrb(''); if (t) send(wakeStrip(t) ?? t, { voice: true }); else setStatus('речь не распознана'); }
+        catch (e) { setOrb(''); sys(e.message, true); setStatus('готов'); }
+      };
+      mr.start(); micUI(true);
+    } catch (e) { micUI(false); sys('Микрофон: ' + (e.name === 'NotAllowedError' ? 'доступ не разрешён' : e.message), true); }
+  }
+  function stopCloud() { if (mr && mr.state !== 'inactive') mr.stop(); }
+  function toggleMic() {
+    F.stopSpeak(); speaking = false;
+    if (listening) { handsFree = false; if (rec) { try { rec.stop(); } catch { /* ok */ } } stopCloud(); micUI(false); return; }
+    handsFree = !!(F.cfg.wake || '').trim() && F.cfg.stt === 'browser';
+    if (F.cfg.stt === 'cloud') startCloudSTT(); else startBrowserSTT();
+  }
+  micBtn.onclick = toggleMic;
+  document.addEventListener('keydown', (e) => { if (e.altKey && e.code === 'Space') { e.preventDefault(); toggleMic(); } if (e.key === 'Escape') { F.stopSpeak(); if (abortCtl) abortCtl.abort(); } });
+  function speakAndResume(text, voice) {
+    speaking = true; setOrb('speak'); setStatus('говорю…');
+    if (rec && handsFree) { try { rec.stop(); } catch { /* ok */ } }
+    F.speak(text, { onEnd: () => { speaking = false; setOrb(''); setStatus('готов'); if (handsFree && listening) startBrowserSTT(); else if (voice && F.cfg.stt === 'browser' && F.cfg.wake) { handsFree = true; startBrowserSTT(); } } });
+  }
+  $('#btn-voice-out').onclick = () => { F.cfg.speak = !F.cfg.speak; F.saveCfg(); if (!F.cfg.speak) F.stopSpeak(); voiceBtn(); };
+  const voiceBtn = () => { const b = $('#btn-voice-out'); b.classList.toggle('on', false); b.style.opacity = F.cfg.speak ? 1 : 0.4; b.title = F.cfg.speak ? 'Озвучка включена' : 'Озвучка выключена'; };
+
+  /* ---------- DEV: терминал и редактор ---------- */
+  function devTab(t) { $$('#dev-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.t === t)); $('#dev-term').hidden = t !== 'term'; $('#dev-code').hidden = t !== 'code'; }
+  $('#dev-tabs').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) devTab(b.dataset.t); });
+  const ti = $('#term-inp');
+  $('#term-form').addEventListener('submit', (e) => { e.preventDefault(); const v = ti.value; ti.value = ''; F.term.run(v); });
+  ti.addEventListener('keydown', (e) => {
+    const T = F.term;
+    if (e.key === 'ArrowUp') { e.preventDefault(); if (T.hi > 0) ti.value = T.hist[--T.hi] || ''; }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); T.hi = Math.min(T.hist.length, T.hi + 1); ti.value = T.hist[T.hi] || ''; }
+    else if (e.key === 'Tab') { e.preventDefault(); ti.value = T.complete(ti.value); }
+    else if (e.key === 'l' && e.ctrlKey) { e.preventDefault(); T.clear(); }
+    else if (e.key === 'c' && e.ctrlKey && !window.getSelection().toString()) { e.preventDefault(); T.print('^C', 'd'); F.pyStop(); ti.value = ''; }
+  });
+  $('#term').addEventListener('click', () => { if (!window.getSelection().toString()) ti.focus(); });
+  async function runCode() {
+    const lang = $('#code-lang').value, code = $('#code').value, out = $('#code-out'), st = $('#code-st'), btn = $('#code-run');
+    out.textContent = ''; btn.disabled = true; st.textContent = 'выполняю…';
+    try {
+      let r;
+      if (lang === 'js') r = await F.runJS(code);
+      else r = await F.runPy(code, (o) => (out.textContent += o), (s) => (st.textContent = s));
+      if (lang === 'js') out.textContent = r.out;
+      if (r.res != null && r.res !== 'None' && r.res !== undefined) out.textContent += '⇒ ' + r.res + '\n';
+      if (r.err) out.textContent += '\n' + r.err;
+      st.textContent = r.err ? 'ошибка' : 'готово';
+    } finally { btn.disabled = false; }
+  }
+  $('#code-run').onclick = runCode;
+  $('#code').addEventListener('keydown', (e) => { if (e.key === 'Tab') { e.preventDefault(); const t = e.target, s = t.selectionStart; t.value = t.value.slice(0, s) + '  ' + t.value.slice(t.selectionEnd); t.selectionStart = t.selectionEnd = s + 2; } if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); runCode(); } });
+  $('#code-ask').onclick = () => { const out = $('#code-out').textContent.trim(); goto('chat'); inp.value = 'Объясни и исправь этот ' + ($('#code-lang').value === 'js' ? 'JavaScript' : 'Python') + '-код:\n```\n' + $('#code').value + '\n```' + (out ? '\nВывод:\n```\n' + out.slice(0, 1500) + '\n```' : ''); autosize(); inp.focus(); };
+
+  /* ---------- БАЗА ---------- */
+  let kbCat = '', kbTimer = 0, kbReady = false;
+  async function kbInit() {
+    if (kbReady) return; kbReady = true;
+    try { await F.kbLoad(); } catch (e) { $('#kb-list').textContent = 'Не удалось загрузить kb.json: ' + e.message; return; }
+    const cats = F.kb.cats; $('#kb-cats').innerHTML = '<button class="on" data-c="">Все</button>' + cats.map((c) => '<button data-c="' + F.esc(c) + '">' + F.esc(c) + '</button>').join('');
+    kbRender();
+  }
+  const hl = (s, toks) => { let h = F.esc(s); toks.forEach((t) => { if (t.length > 1) h = h.replace(new RegExp('(' + F.esc(t).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'ig'), '<mark>$1</mark>'); }); return h; };
+  function kbRender() {
+    const q = $('#kb-q').value.trim(), r = F.kbSearch(q, kbCat, 60), toks = q.toLowerCase().split(/\s+/).filter(Boolean);
+    $('#kb-count').textContent = 'найдено ' + r.total + ' из ' + F.kb.rows.length;
+    $('#kb-list').innerHTML = r.rows.map((x, i) => '<div class="kb"><div class="h"><b>' + hl(x[1], toks) + '</b><span class="cat">' + F.esc(x[0]) + '</span></div><div class="d">' + hl(x[3], toks) + '</div><pre>' + hl(x[2], toks) + '</pre><div class="act"><button data-k="copy" data-i="' + i + '">копировать</button><button data-k="term" data-i="' + i + '">в терминал</button><button data-k="ask" data-i="' + i + '">спросить ИИ</button></div></div>').join('') || '<div class="muted">Ничего не найдено. Попробуйте другое слово или спросите ИИ в чате.</div>';
+    $('#kb-list')._rows = r.rows;
+  }
+  $('#kb-q').addEventListener('input', () => { clearTimeout(kbTimer); kbTimer = setTimeout(kbRender, 120); });
+  $('#kb-cats').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; kbCat = b.dataset.c; $$('#kb-cats button').forEach((x) => x.classList.toggle('on', x === b)); kbRender(); });
+  $('#kb-list').addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return; const x = $('#kb-list')._rows[+b.dataset.i];
+    if (b.dataset.k === 'copy') navigator.clipboard.writeText(x[2]).then(() => { b.textContent = '✓'; setTimeout(() => (b.textContent = 'копировать'), 900); });
+    if (b.dataset.k === 'term') { goto('dev'); devTab('term'); ti.value = x[2].split('\n')[0]; ti.focus(); }
+    if (b.dataset.k === 'ask') { goto('chat'); inp.value = 'Объясни подробнее и покажи примеры: ' + x[1] + ' — ' + x[2].split('\n')[0]; autosize(); inp.focus(); }
+  });
+
+  /* ---------- КАРТА ---------- */
+  let map = null, marker = null;
+  function mapInit() {
+    if (map) { setTimeout(() => map.invalidateSize(), 50); return; }
+    if (!window.L) { $('#map').innerHTML = '<div class="note">Не загрузилась библиотека карт (Leaflet с unpkg.com). Проверьте интернет или блокировщик.</div>'; return; }
+    map = L.map('map', { zoomControl: true }).setView([41.3111, 69.2797], 4);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
+    setTimeout(() => map.invalidateSize(), 80);
+  }
+  async function mapFind(q) {
+    mapInit(); if (!map) return; q = (q || '').trim(); if (!q) return;
+    $('#map-q').value = q; $('#map-info').textContent = 'ищу…';
+    try {
+      let lat, lon, label;
+      const m = q.match(/^\s*(-?\d{1,2}(?:\.\d+)?)\s*[,;\s]\s*(-?\d{1,3}(?:\.\d+)?)\s*$/);
+      if (m) { lat = +m[1]; lon = +m[2]; label = 'Координаты ' + lat + ', ' + lon;
+        try { const r = await (await fetch('https://nominatim.openstreetmap.org/reverse?format=json&accept-language=ru&lat=' + lat + '&lon=' + lon)).json(); if (r.display_name) label = r.display_name; } catch { /* без адреса */ } }
+      else { const r = await (await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&accept-language=ru&q=' + encodeURIComponent(q))).json(); if (!r.length) { $('#map-info').textContent = 'Ничего не найдено: ' + q; return; } lat = +r[0].lat; lon = +r[0].lon; label = r[0].display_name; }
+      if (marker) marker.remove(); marker = L.marker([lat, lon]).addTo(map).bindPopup(F.esc(label)).openPopup();
+      map.setView([lat, lon], m ? 14 : 12); $('#map-info').textContent = label + ' · ' + lat.toFixed(5) + ', ' + lon.toFixed(5);
+    } catch (e) { $('#map-info').textContent = 'Поиск недоступен: ' + e.message; }
+  }
+  $('#map-form').addEventListener('submit', (e) => { e.preventDefault(); mapFind($('#map-q').value); });
+  $('#map-me').onclick = () => { if (!navigator.geolocation) return; navigator.geolocation.getCurrentPosition((p) => mapFind(p.coords.latitude + ', ' + p.coords.longitude), () => ($('#map-info').textContent = 'Геолокация не разрешена'), { timeout: 10000 }); };
+
+  /* ---------- МУЗЫКА ---------- */
+  const aud = $('#aud');
+  async function musSearch(q) {
+    q = (q || '').trim(); if (!q) return; $('#yt-search').href = 'https://www.youtube.com/results?search_query=' + encodeURIComponent(q);
+    const list = $('#mus-list'); list.innerHTML = '<div class="muted">ищу…</div>';
+    const url = 'https://itunes.apple.com/search?media=music&entity=song&limit=25&term=' + encodeURIComponent(q);
+    let j;
+    try { j = await (await fetch(url)).json(); }
+    catch { j = await new Promise((res, rej) => { const cb = 'itcb' + Date.now(), s = document.createElement('script'); window[cb] = (d) => { res(d); s.remove(); delete window[cb]; }; s.onerror = () => rej(new Error('iTunes недоступен')); s.src = url + '&callback=' + cb; document.head.appendChild(s); }).catch(() => null); }
+    if (!j || !j.results) { list.innerHTML = '<div class="muted">Поиск недоступен. Используйте кнопку «Найти на YouTube».</div>'; return; }
+    list.innerHTML = j.results.filter((r) => r.previewUrl).map((r) => '<div class="trk" tabindex="0" data-u="' + F.esc(r.previewUrl) + '"><img alt="" src="' + F.esc(r.artworkUrl60 || '') + '"><div class="t"><b>' + F.esc(r.trackName) + '</b><span>' + F.esc(r.artistName) + ' · ' + F.esc(r.collectionName || '') + '</span></div><span>▶ 30с</span></div>').join('') || '<div class="muted">Ничего не найдено.</div>';
+    const first = list.querySelector('.trk'); if (first && F.cfg.tools && document.activeElement !== $('#mus-q')) playTrk(first);
+  }
+  function playTrk(el) { aud.src = el.dataset.u; aud.hidden = false; aud.play().catch(() => {}); $$('.trk').forEach((t) => (t.style.borderColor = t === el ? 'var(--g)' : '')); }
+  $('#mus-list').addEventListener('click', (e) => { const t = e.target.closest('.trk'); if (t) playTrk(t); });
+  $('#mus-form').addEventListener('submit', (e) => { e.preventDefault(); musSearch($('#mus-q').value); });
+  $('#yt-go').onclick = () => {
+    const v = $('#yt-q').value.trim(), m = v.match(/(?:v=|youtu\.be\/|embed\/|shorts\/)([\w-]{11})/) || (/^[\w-]{11}$/.test(v) ? [0, v] : null);
+    if (!m) { $('#yt-frame').innerHTML = '<div class="muted">Нужна ссылка на видео или ID из 11 символов. Найдите видео кнопкой «Найти на YouTube».</div>'; return; }
+    aud.pause(); $('#yt-frame').innerHTML = '<iframe allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen src="https://www.youtube-nocookie.com/embed/' + m[1] + '?autoplay=1" title="YouTube"></iframe>';
+  };
+
+  /* ---------- ПАМЯТЬ ---------- */
+  function renderNotes() {
+    $('#notes').innerHTML = notes.map((n, i) => '<div class="nt"><span>' + F.esc(n) + '</span><button data-i="' + i + '" aria-label="Удалить">✕</button></div>').join('') || '<div class="muted">Заметок нет. Скажите «запомни, что …» или добавьте вручную.</div>';
+  }
+  $('#note-form').addEventListener('submit', (e) => { e.preventDefault(); const v = $('#note-in').value.trim(); if (v) { notes.unshift(v); F.store.set('notes', notes); $('#note-in').value = ''; renderNotes(); } });
+  $('#notes').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { notes.splice(+b.dataset.i, 1); F.store.set('notes', notes); renderNotes(); } });
+  const download = (name, text, type) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); };
+  $('#exp').onclick = () => { const c = Object.assign({}, F.cfg); delete c.key; delete c.key2; delete c.code; download('fley-backup.json', JSON.stringify({ notes, history, cfg: c, term: F.term.hist }, null, 2), 'application/json'); };
+  $('#imp').onclick = () => $('#imp-file').click();
+  $('#imp-file').onchange = async (e) => { try { const j = JSON.parse(await e.target.files[0].text()); if (Array.isArray(j.notes)) notes = j.notes.map(String); if (Array.isArray(j.history)) history = j.history; if (j.cfg) Object.assign(F.cfg, j.cfg, { key: F.cfg.key, key2: F.cfg.key2, code: F.cfg.code }); F.store.set('notes', notes); F.store.set('chat', history); F.saveCfg(); renderNotes(); renderChat(); sys('Импортировано.'); } catch (er) { sys('Не удалось импортировать: ' + er.message, true); } e.target.value = ''; };
+  $('#chat-md').onclick = () => download('fley-chat.md', history.map((m) => '**' + (m.role === 'user' ? 'Вы' : 'FLEY') + ':**\n\n' + m.content).join('\n\n---\n\n'), 'text/markdown');
+  $('#chat-clear').onclick = () => { history = []; F.store.set('chat', []); msgsEl.innerHTML = ''; welcome(); goto('chat'); };
+
+  /* ---------- НАСТРОЙКИ ---------- */
+  const S = (id) => $('#s-' + id);
+  function fillSettings() {
+    const sel = S('prov'); if (!sel.options.length) sel.innerHTML = '<option value="">Определить по ключу</option>' + F.PROVIDERS.map((p) => '<option value="' + p.id + '">' + F.esc(p.label) + '</option>').join('');
+    const c = F.cfg; S('key').value = c.key; S('key2').value = c.key2; S('prov').value = c.prov; S('base').value = c.base; S('model').value = c.model; S('vmodel').value = c.vmodel; S('route').value = c.route; S('code').value = c.code;
+    S('stt').value = c.stt; S('lang').value = c.lang; S('rate').value = c.rate; S('wake').value = c.wake; S('name').value = c.name; S('speak').checked = c.speak; S('rain').checked = c.rain; S('tools').checked = c.tools;
+    fillVoices(); S('model').placeholder = F.cur().p.model || 'имя модели'; S('vmodel').placeholder = F.cur().p.vision || 'как основная';
+    $('#how').innerHTML = '<ul><li><b>Нет:</b> управление мышью и клавиатурой ПК, запуск программ, реальная оболочка ПК, доступ к файлам, регулировка громкости — браузер этого не позволяет (это безопасность).</li><li><b>Есть вместо этого:</b> терминал и Python в песочнице, инструменты безопасности без отправки данных, база 1500+ команд, зрение через «Показать экран»/камеру/вставку картинок, стриминг ответов, установка как приложение (PWA), работа с телефона.</li><li><b>Слово активации:</b> если задано и голос «Браузер», микрофон слушает непрерывно, пока вкладка открыта; фраза начинается со слова активации. <b>Alt+Пробел</b> — включить/выключить микрофон, <b>Esc</b> — остановить ответ и озвучку.</li><li><b>Ключи</b> хранятся в localStorage вашего браузера и уходят только провайдеру (или вашему прокси Netlify).</li></ul>';
+  }
+  function fillVoices() {
+    const vs = F.voices(), sel = S('voice'); sel.innerHTML = '<option value="">Авто (по языку)</option>' + vs.map((v) => '<option value="' + F.esc(v.name) + '">' + F.esc(v.name + ' (' + v.lang + ')') + '</option>').join(''); sel.value = F.cfg.voice;
+  }
+  if (window.speechSynthesis) speechSynthesis.onvoiceschanged = () => $('#p-set').classList.contains('on') && fillVoices();
+  function readSettings() {
+    const c = F.cfg;
+    c.key = S('key').value.trim(); c.key2 = S('key2').value.trim(); c.prov = S('prov').value; c.base = S('base').value.trim(); c.model = S('model').value.trim(); c.vmodel = S('vmodel').value.trim(); c.route = S('route').value; c.code = S('code').value;
+    c.stt = S('stt').value; c.lang = S('lang').value; c.voice = S('voice').value; c.rate = +S('rate').value; c.wake = S('wake').value.trim(); c.name = S('name').value.trim() || 'Сэр'; c.speak = S('speak').checked; c.rain = S('rain').checked; c.tools = S('tools').checked;
+    if (!c.prov && c.key) { const d = F.detect(c.key); if (d) c.base = c.base; }
+  }
+  S('key').addEventListener('input', () => { const d = F.detect(S('key').value); $('#s-msg').textContent = d ? 'Определён провайдер: ' + F.prov(d).label : ''; });
+  $('#s-save').onclick = () => { readSettings(); F.saveCfg(); applyCfg(); $('#s-msg').textContent = '✓ Сохранено'; setTimeout(() => ($('#s-msg').textContent = ''), 2000); };
+  $('#s-test').onclick = async () => {
+    readSettings(); F.saveCfg(); applyCfg(); const m = $('#s-msg'); m.textContent = 'проверяю…';
+    try { const t0 = performance.now(); await F.chatOnce([{ role: 'user', content: 'Ответь одним словом: ок' }], { maxTok: 64 }); m.textContent = '✓ Связь есть (' + Math.round(performance.now() - t0) + ' мс) · ' + F.cur().p.label + ' · ' + F.cur().model; }
+    catch (e) { m.textContent = '✗ ' + e.message; }
+  };
+  function applyCfg() { document.body.classList.toggle('norain', !F.cfg.rain); voiceBtn(); badge(); if (F.cfg.rain) rainStart(); }
+
+  /* ---------- эффект «матрицы» ---------- */
+  const cv = $('#rain'), cx = cv.getContext('2d');
+  let drops = [], rainOn = false, W = 0, H = 0;
+  function rainSize() { W = cv.width = innerWidth; H = cv.height = innerHeight; drops = Array(Math.ceil(W / 16)).fill(0).map(() => Math.random() * -50); }
+  function rainStart() { if (rainOn || matchMedia('(prefers-reduced-motion: reduce)').matches) return; rainOn = true; rainSize(); let last = 0; const ch = 'アイウエオカキクケコサシスセソ0123456789ABCDEF<>/{}[]$#';
+    const tick = (t) => { if (!F.cfg.rain) { rainOn = false; cx.clearRect(0, 0, W, H); return; } if (t - last > 70 && !document.hidden) { last = t; cx.fillStyle = 'rgba(2,12,6,.12)'; cx.fillRect(0, 0, W, H); cx.fillStyle = '#00ff78'; cx.font = '14px monospace'; drops.forEach((y, i) => { cx.fillText(ch[(Math.random() * ch.length) | 0], i * 16, y * 16); drops[i] = y * 16 > H && Math.random() > 0.975 ? 0 : y + 1; }); } requestAnimationFrame(tick); };
+    requestAnimationFrame(tick); }
+  addEventListener('resize', () => { if (rainOn) rainSize(); });
+
+  /* ---------- запуск ---------- */
+  function renderChat() {
+    msgsEl.innerHTML = '';
+    if (!history.length) { welcome(); return; }
+    history.slice(-30).forEach((m) => addMsg(m.role === 'user' ? 'user' : 'assistant', m.role === 'user' ? F.esc(m.content).replace(/\n/g, '<br>') : F.md(m.content)));
+  }
+  function welcome() {
+    addMsg('assistant', F.md('Система запущена. Я **FLEY** — помощник для разработки, администрирования и кибербезопасности.\n\n- Пишите или говорите (🎙, **Alt+Пробел**) — спрашивайте про код, сети, защиту.\n- 🖥 покажите мне экран с ошибкой, 📎 прикрепите лог или скриншот.\n- Вкладка **DEV** — терминал, Python и JS. **ИНСТР.** — хеши, JWT, подсети, DNS, анализ файлов. **БАЗА** — 1500+ команд.\n\n' + (F.ready() ? 'Чем займёмся, ' + (F.cfg.name || 'Сэр') + '?' : '**Для начала добавьте ключ API** во вкладке «НАСТР.» — подойдёт бесплатный ключ Groq (console.groq.com/keys) или Gemini (aistudio.google.com/apikey).')));
+  }
+  addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); const b = $('#btn-install'); b.hidden = false; b.onclick = () => { e.prompt(); b.hidden = true; }; });
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
+  F.kbLoad().catch(() => {});
+  applyCfg(); renderChat(); autosize();
+  const tab = F.store.get('tab', 'chat'); if (tab !== 'chat') goto(tab); else if (!F.ready()) setStatus('добавьте ключ API в «Настройках»');
+  T_boot();
+  function T_boot() { F.term.print('FLEY terminal · браузерная песочница. help — команды, ask <вопрос> — спросить ИИ, py print(2**64) — Python.', 'd'); }
+  F.app = { send, goto, sys };
+})();

@@ -1,0 +1,6 @@
+[build]
+  publish = "."
+
+# Необязательный прокси к ИИ-провайдеру (нужен деплой через Git или Netlify CLI, а не перетаскиванием)
+[functions]
+  directory = "netlify/functions"
