@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>FLEY AI — кибер-помощник</title>
+<meta name="description" content="Голосовой ИИ-помощник для программистов, сисадминов и ИБ-специалистов: чат, терминал, Python, инструменты безопасности, база из 1500+ команд.">
+<meta name="theme-color" content="#020c06">
+<link rel="icon" href="icons/favicon.svg" type="image/svg+xml">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<canvas id="rain" aria-hidden="true"></canvas>
+<div class="scan" aria-hidden="true"></div>
+
+<div id="app">
+  <header class="top">
+    <div class="brand"><span class="orb" id="orb"></span><b>FLEY</b> AI <small>cyber/dev</small></div>
+    <div class="status" id="status">готов</div>
+    <div class="badges">
+      <span class="badge" id="b-prov">нет ключа</span>
+      <button class="ico" id="btn-voice-out" title="Озвучивать ответы">🔊</button>
+      <button class="ico" id="btn-install" title="Установить как приложение" hidden>⤓</button>
+    </div>
+  </header>
+
+  <nav class="rail" id="rail">
+    <button data-p="voice"><i>◎</i><span>ГОЛОС</span></button>
+    <button data-p="chat" class="on"><i>◉</i><span>ЧАТ</span></button>
+    <button data-p="dev"><i>›_</i><span>DEV</span></button>
+    <button data-p="tools"><i>⚙</i><span>ИНСТР.</span></button>
+    <button data-p="kb"><i>☰</i><span>БАЗА</span></button>
+    <button data-p="map"><i>⌖</i><span>КАРТА</span></button>
+    <button data-p="music"><i>♫</i><span>МУЗЫКА</span></button>
+    <button data-p="mem"><i>✎</i><span>ПАМЯТЬ</span></button>
+    <button data-p="set"><i>☼</i><span>НАСТР.</span></button>
+  </nav>
+
+  <main class="stage">
+    <!-- ГОЛОС: центральный HUD-микрофон -->
+    <section class="panel" id="p-voice">
+      <div class="vgrid">
+        <aside class="vbox vsys">
+          <h4>СИСТЕМА</h4>
+          <div class="vclock" id="v-clock">00:00:00</div>
+          <div class="vdate" id="v-date"></div>
+          <div class="vrow"><span>МИКРОФОН</span><b id="v-lvl-t">0%</b></div>
+          <div class="vbar"><i id="v-lvl"></i></div>
+          <div class="vkey">СОЗДАТЕЛЬ</div><div class="vval">FLEY INDUSTRIES</div>
+          <div class="vkey">ПРОВАЙДЕР</div><div class="vval" id="v-prov">—</div>
+          <div class="vkey">ПАМЯТЬ FLEY</div><div class="vval" id="v-mem">0 заметок</div>
+          <div class="vkey">ГОЛОС</div><div class="vval" id="v-voice">—</div>
+        </aside>
+        <div class="vcenter">
+          <canvas id="v-orb" title="Нажмите: включить / выключить микрофон (во время ответа — прервать)"></canvas>
+          <div class="vstate" id="v-state">МИКРОФОН ВЫКЛ</div>
+          <div class="vhint" id="v-hint">Нажмите на ядро: включить / выключить микрофон (во время ответа — прервать)</div>
+        </div>
+        <aside class="vbox vlog">
+          <h4>ЖУРНАЛ СВЯЗИ</h4>
+          <div class="vjournal" id="v-journal"></div>
+        </aside>
+      </div>
+      <div class="vbottom">
+        <button type="button" id="v-mic" class="vbtn">МИКРОФОН: ВЫКЛ</button>
+        <button type="button" id="v-clear" class="vbtn">ОЧИСТИТЬ ДИАЛОГ</button>
+        <button type="button" id="v-set" class="vbtn warn">НАСТРОЙКИ</button>
+        <canvas id="v-wave"></canvas>
+        <form id="v-form" autocomplete="off"><input id="v-inp" placeholder="Или напишите команду и нажмите Enter…"></form>
+      </div>
+    </section>
+
+    <!-- ЧАТ -->
+    <section class="panel on" id="p-chat">
+      <div class="msgs" id="msgs" aria-live="polite"></div>
+      <div class="chips" id="chips"></div>
+      <div id="attach-prev" class="attach-prev" hidden></div>
+      <form class="composer" id="composer" autocomplete="off">
+        <button type="button" class="ico" id="btn-img" title="Прикрепить картинку или текстовый файл">📎</button>
+        <button type="button" class="ico" id="btn-screen" title="Показать ИИ мой экран">🖥</button>
+        <button type="button" class="ico" id="btn-cam" title="Показать ИИ камеру">📷</button>
+        <textarea id="inp" rows="1" placeholder="Спросите про код, сеть, защиту…" title="Enter — отправить, Shift+Enter — новая строка"></textarea>
+        <button type="button" class="ico live" id="btn-live" title="Живой диалог: слушает постоянно и отвечает голосом (Alt+Пробел)">🎧</button>
+        <button type="button" class="ico mic" id="btn-mic" title="Продиктовать одну фразу">🎙</button>
+        <button type="submit" class="send" id="btn-send">▶</button>
+        <input type="file" id="file" accept="image/*,.txt,.md,.log,.json,.csv,.py,.js,.ts,.c,.cpp,.h,.cs,.java,.go,.rs,.sh,.ps1,.yml,.yaml,.xml,.html,.css,.sql,.ini,.conf" hidden multiple>
+      </form>
+    </section>
+
+    <!-- DEV -->
+    <section class="panel" id="p-dev">
+      <div class="tabs" id="dev-tabs">
+        <button data-t="term" class="on">Терминал</button>
+        <button data-t="code">Редактор кода</button>
+      </div>
+      <div class="dev-body" id="dev-term">
+        <div class="term" id="term" tabindex="0"></div>
+        <form class="term-in" id="term-form" autocomplete="off">
+          <span class="ps1" id="ps1">fley@web:~$</span>
+          <input id="term-inp" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Команда">
+        </form>
+      </div>
+      <div class="dev-body" id="dev-code" hidden>
+        <div class="row">
+          <select id="code-lang"><option value="py">Python (в браузере)</option><option value="js">JavaScript (песочница)</option></select>
+          <button class="btn" id="code-run">▶ Запустить</button>
+          <button class="btn ghost" id="code-ask">ИИ: объясни / исправь</button>
+          <span class="muted" id="code-st"></span>
+        </div>
+        <textarea id="code" spellcheck="false">print("Привет из FLEY!")
+import sys, platform
+print(sys.version)</textarea>
+        <pre class="out" id="code-out"></pre>
+      </div>
+    </section>
+
+    <!-- ИНСТРУМЕНТЫ -->
+    <section class="panel" id="p-tools">
+      <div class="note">Все инструменты работают локально в вашем браузере — данные никуда не отправляются (кроме DNS и проверки пароля по k-анонимности, где это сказано).</div>
+      <div class="grid" id="tool-grid"></div>
+    </section>
+
+    <!-- БАЗА -->
+    <section class="panel" id="p-kb">
+      <div class="row">
+        <input id="kb-q" class="grow" placeholder="Поиск по базе: nmap, git rebase, chmod, docker, regex…" autocomplete="off">
+        <span class="muted" id="kb-count"></span>
+      </div>
+      <div class="chips cats" id="kb-cats"></div>
+      <div class="kb-list" id="kb-list"></div>
+    </section>
+
+    <!-- КАРТА -->
+    <section class="panel" id="p-map">
+      <form class="row" id="map-form">
+        <input id="map-q" class="grow" placeholder="Адрес, место или координаты: 41.31, 69.28" autocomplete="off">
+        <button class="btn">Найти</button>
+        <button type="button" class="btn ghost" id="map-me">Где я</button>
+      </form>
+      <div id="map"></div>
+      <div class="muted" id="map-info">Карта © OpenStreetMap, поиск — Nominatim.</div>
+    </section>
+
+    <!-- МУЗЫКА -->
+    <section class="panel" id="p-music">
+      <form class="row" id="mus-form">
+        <input id="mus-q" class="grow" placeholder="Исполнитель или трек (30-секундные превью iTunes)" autocomplete="off">
+        <button class="btn">Искать</button>
+      </form>
+      <div class="row">
+        <input id="yt-q" class="grow" placeholder="Ссылка или ID видео YouTube — проиграть целиком" autocomplete="off">
+        <button class="btn ghost" id="yt-go">▶ YouTube</button>
+        <a class="btn ghost" id="yt-search" target="_blank" rel="noopener">Найти на YouTube ↗</a>
+      </div>
+      <div id="yt-frame"></div>
+      <audio id="aud" controls hidden></audio>
+      <div class="mus-list" id="mus-list"></div>
+    </section>
+
+    <!-- ПАМЯТЬ -->
+    <section class="panel" id="p-mem">
+      <div class="row"><b>Заметки и память ИИ</b><span class="muted">ИИ видит их в каждом разговоре. «Запомни …» в чате добавляет сюда.</span></div>
+      <form class="row" id="note-form"><input id="note-in" class="grow" placeholder="Новая заметка…" autocomplete="off"><button class="btn">Добавить</button></form>
+      <div id="notes"></div>
+      <div class="row">
+        <button class="btn ghost" id="exp">Экспорт всего (JSON)</button>
+        <button class="btn ghost" id="imp">Импорт</button>
+        <button class="btn ghost" id="chat-md">Скачать чат (.md)</button>
+        <button class="btn danger" id="chat-clear">Очистить чат</button>
+        <input type="file" id="imp-file" accept=".json" hidden>
+      </div>
+    </section>
+
+    <!-- НАСТРОЙКИ -->
+    <section class="panel" id="p-set">
+      <div class="set-grid">
+        <label>Ключ API <span class="muted">(хранится только в вашем браузере)</span>
+          <input id="s-key" type="password" placeholder="gsk_… / sk-… / AIza… / xai-… / любой OpenAI-совместимый" autocomplete="off" spellcheck="false"></label>
+        <label>Провайдер <select id="s-prov"></select></label>
+        <label>Адрес API (для своего сервера) <input id="s-base" placeholder="https://…/v1"></label>
+        <label>Модель <input id="s-model" placeholder="по умолчанию для провайдера"></label>
+        <label>Модель зрения <input id="s-vmodel" placeholder="по умолчанию"></label>
+        <label>Ключ для зрения/голоса (необязательно, напр. бесплатный Gemini AIza…)
+          <input id="s-key2" type="password" placeholder="AIza…" autocomplete="off" spellcheck="false"></label>
+        <label>Режим связи <select id="s-route"><option value="direct">Напрямую из браузера</option><option value="proxy">Через прокси Netlify (/api/p)</option></select></label>
+        <label>Код доступа прокси <input id="s-code" type="password" placeholder="если задан FLEY_ACCESS_CODE" autocomplete="off"></label>
+        <label>Голосовой ввод <select id="s-stt"><option value="browser">Браузер (бесплатно, Chrome/Edge)</option><option value="cloud">Облако (Whisper/Gemini — точнее, любой браузер)</option></select></label>
+        <label>Язык речи <select id="s-lang"><option value="ru-RU">Русский</option><option value="en-US">English</option><option value="uz-UZ">Oʻzbek</option><option value="">Авто (облако)</option></select></label>
+        <label>Голос озвучки <select id="s-voice"></select></label>
+        <label>Скорость речи <input id="s-rate" type="range" min="0.7" max="1.5" step="0.05" value="1"></label>
+        <label>Высота голоса <input id="s-pitch" type="range" min="0.6" max="1.4" step="0.02" value="0.92"></label>
+        <label>Пауза в конце фразы, с (живой диалог) <input id="s-silence" type="number" min="0.5" max="4" step="0.1" value="1.2"></label>
+        <label>Слово активации <input id="s-wake" placeholder="джарвис (пусто — выкл.)"></label>
+        <label>Как к вам обращаться <input id="s-name" placeholder="Сэр"></label>
+        <label class="chk"><input type="checkbox" id="s-speak"> Озвучивать ответы</label>
+        <label class="chk"><input type="checkbox" id="s-rain" checked> Эффект «матрицы» на фоне</label>
+        <label class="chk"><input type="checkbox" id="s-tools" checked> Разрешить ИИ действия (карта, таймер, поиск, код…)</label>
+      </div>
+      <div class="row">
+        <button class="btn" id="s-save">Сохранить</button>
+        <button class="btn ghost" id="s-test">Проверить связь</button>
+        <span class="muted" id="s-msg"></span>
+      </div>
+      <details class="how"><summary>Что здесь работает иначе, чем в Windows-версии</summary><div id="how"></div></details>
+    </section>
+  </main>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="js/core.js"></script>
+<script src="js/tools.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
