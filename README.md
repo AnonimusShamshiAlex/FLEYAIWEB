@@ -1,8 +1,8 @@
 # FLEY AI Web
 
-![Image description](1123.jpeg)
+![Image description](1123.jpg)
 
-![Image description](12234.jpeg)
+![Image description](12234.jpg)
 
 I am the FLEY AI voice assistant. I can control windows and applications, open files and folders, perform web and YouTube searches, manage media playback, handle the clipboard, execute commands in cmd and PowerShell, read and write files, create scripts and fix code, assist with cybersecurity (audits, log analysis, CTF), use vision to read the screen, click and scroll, set timers and reminders, display maps and addresses, and remember important user facts.
 
