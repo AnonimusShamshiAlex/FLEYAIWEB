@@ -1,14 +1,20 @@
 # FLEY AI Web
 
+I am the FLEY AI voice assistant. I can control windows and applications, open files and folders, perform web and YouTube searches, manage media playback, handle the clipboard, execute commands in cmd and PowerShell, read and write files, create scripts and fix code, assist with cybersecurity (audits, log analysis, CTF), use vision to read the screen, click and scroll, set timers and reminders, display maps and addresses, and remember important user facts.
+
+Я — голосовой ИИ‑помощник FLEY AI. Могу управлять окнами и приложениями, открывать файлы и папки, выполнять поиск в интернете и на YouTube, управлять медиа (включать, ставить на паузу, переключать треки), работать с буфером обмена, выполнять команды в cmd и PowerShell, писать и читать файлы, создавать скрипты и исправлять код, помогать в кибербезопасности (аудит, анализ логов, CTF), использовать зрение для чтения экрана, кликов и скроллинга, ставить таймеры и напоминания, показывать карты и адреса, запоминать важные факты о пользователе.
+
+
+
 Веб-версия FLEY AI: зелёный «хакерский» интерфейс, чат со стримингом, голос, зрение, терминал с Python в браузере, инструменты безопасности и база из 1526 команд. Статический сайт — хостится на Netlify бесплатно.
 
-## Как выложить на Netlify
-**Самый простой способ (1 минута):**
-1. Откройте https://app.netlify.com/drop
-2. Перетащите **папку** `fleyweb` (распакованную из архива) в окно.
-3. Откройте выданный адрес → вкладка **НАСТР.** → вставьте ключ API → «Сохранить».
-
+Я не могу дать свой API, потому что сервис меня заблокирует за превышение лимитов. Но ты можешь прямо сейчас за 1 минуту получить свой собственный бесплатный ключ вот здесь: https://console.groq.com/keys и вставить его в настройках
 Ключ нужен свой: бесплатный Groq (console.groq.com/keys) или Gemini (aistudio.google.com/apikey); подойдёт любой из списка провайдеров. Ключ хранится только в вашем браузере (localStorage) и уходит только провайдеру.
+
+I cannot provide my own API key, as the service would block me for exceeding usage limits. However, you can easily obtain your own free key in just one minute right here: https://console.groq.com/keys — simply generate one and enter it into the settings.
+You will need your own key; you can use a free key from Groq (console.groq.com/keys), Gemini (aistudio.google.com/apikey), or any other provider from the supported list. The key is stored only in your browser (via localStorage) and is sent exclusively to the service provider.
+
+
 
 **Через Git (нужно для прокси):** залейте папку в GitHub-репозиторий → Netlify → Add new site → Import from Git. Параметры сборки: Build command — пусто, Publish directory — `.`
 
